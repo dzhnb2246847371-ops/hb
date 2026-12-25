@@ -1,0 +1,64 @@
+name: Build iOS (unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  IOS_BUILD_NUMBER: ${{ github.run_number }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 定位工程目录（有 zip 就解压，否则用仓库本身）
+        run: |
+          ZIP=$(find . -maxdepth 1 -name "*.zip" | head -1 || true)
+          if [ -n "$ZIP" ]; then
+            mkdir -p extracted
+            unzip -q -o "$ZIP" -d extracted
+            PROJECT_DIR=$(find extracted -maxdepth 4 -name pubspec.yaml -exec dirname {} \; | head -1)
+          else
+            PROJECT_DIR="$PWD"
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "工程目录：$PROJECT_DIR"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+
+      - name: 安装依赖
+        run: |
+          cd "$PROJECT_DIR"
+          flutter pub get
+
+      - name: 编译未签名 iPhone 包并打包 IPA
+        run: |
+          cd "$PROJECT_DIR"
+          flutter build ios --release --no-codesign --no-pub --build-number="$IOS_BUILD_NUMBER"
+          python3 -I -X utf8 tool/ios_package.py standard "$IOS_BUILD_NUMBER"
+
+      - name: 汇总产物
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$PROJECT_DIR"/build/ios-release/*.ipa "$GITHUB_WORKSPACE/artifacts/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haimenclass-unsigned
+          path: artifacts/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
